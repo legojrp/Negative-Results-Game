@@ -11,11 +11,8 @@ export default function PlayerView({ gameState, roomCode, connected }) {
   const [cooldownLeft, setCooldownLeft] = useState(0);
   const [misconductOffer, setMisconductOffer] = useState(null);
   const [fakeClaimNum, setFakeClaimNum] = useState("");
+  const [secretFraudClaim, setSecretFraudClaim] = useState(null);
   const [toast, setToast] = useState(null);
-
-  const [rangeStart, setRangeStart] = useState(1);
-  const [rangeEnd, setRangeEnd] = useState(10);
-  const [confirmedRange, setConfirmedRange] = useState(null);
 
   useEffect(() => {
     let wakeLock = null;
@@ -43,7 +40,6 @@ export default function PlayerView({ gameState, roomCode, connected }) {
       setPlayerId(data.playerId);
       setNickname(data.nickname);
       setMyGuesses(data.myGuesses || []);
-      setConfirmedRange(data.claimedRange || null);
       localStorage.setItem("rp_player_id", data.playerId);
       localStorage.setItem("rp_nickname", data.nickname);
       setJoined(true);
@@ -54,14 +50,14 @@ export default function PlayerView({ gameState, roomCode, connected }) {
       setCooldownLeft(data.cooldown);
     };
 
-    const onBlockConfirmed = (data) => {
-      setConfirmedRange(data.claimedRange);
-      showToast("Registered Report locked!");
-    };
-
     const onMisconduct = (data) => {
       setFakeClaimNum("");
       setMisconductOffer(data);
+    };
+
+    const onFraudRecorded = (data) => {
+      setSecretFraudClaim(data.claimedNumber);
+      showToast(data.message);
     };
 
     const onErrorToast = (data) => {
@@ -70,15 +66,15 @@ export default function PlayerView({ gameState, roomCode, connected }) {
 
     socket.on("player_joined", onJoined);
     socket.on("guess_ack", onGuessAck);
-    socket.on("block_confirmed", onBlockConfirmed);
     socket.on("misconduct_offer", onMisconduct);
+    socket.on("fraud_recorded", onFraudRecorded);
     socket.on("error_toast", onErrorToast);
 
     return () => {
       socket.off("player_joined", onJoined);
       socket.off("guess_ack", onGuessAck);
-      socket.off("block_confirmed", onBlockConfirmed);
       socket.off("misconduct_offer", onMisconduct);
+      socket.off("fraud_recorded", onFraudRecorded);
       socket.off("error_toast", onErrorToast);
     };
   }, []);
@@ -95,13 +91,13 @@ export default function PlayerView({ gameState, roomCode, connected }) {
     if (gameState?.phase === "LOBBY" || gameState?.phase === "PRE_REG") {
       setMyGuesses([]);
       setMisconductOffer(null);
-      if (gameState?.phase === "LOBBY") setConfirmedRange(null);
+      setSecretFraudClaim(null);
     }
   }, [gameState?.phase]);
 
   const showToast = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3000);
+    setTimeout(() => setToast(null), 4000);
   };
 
   const handleJoin = (e) => {
@@ -115,16 +111,6 @@ export default function PlayerView({ gameState, roomCode, connected }) {
     if (myGuesses.includes(num)) return;
     if (gameState.level >= 2 && gameState.globalGuesses?.[num]) return;
     socket.emit("submit_guess", { roomCode, playerId, number: num });
-  };
-
-  const handleClaimBlock = (e) => {
-    e.preventDefault();
-    socket.emit("claim_block", {
-      roomCode,
-      playerId,
-      startNum: Number(rangeStart),
-      endNum: Number(rangeEnd),
-    });
   };
 
   const handleCommitFraud = (e) => {
@@ -179,6 +165,8 @@ export default function PlayerView({ gameState, roomCode, connected }) {
   const myRank = (gameState?.leaderboard?.findIndex((p) => p.id === playerId) ?? -1) + 1;
   const totalPlayers = gameState?.leaderboard?.length || 1;
   const isTenureSafe = me?.tenureSafe ?? true;
+  const assignedRange = me?.claimedRange || null;
+  const maxNum = gameState?.maxNum || 100;
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 pb-8">
@@ -216,8 +204,15 @@ export default function PlayerView({ gameState, roomCode, connected }) {
       </div>
 
       {toast && (
-        <div className="mx-4 mt-3 px-4 py-2 rounded-lg bg-amber-500/20 border border-amber-500 text-amber-200 text-sm text-center">
+        <div className="mx-4 mt-3 px-4 py-2.5 rounded-lg bg-amber-500/20 border border-amber-500 text-amber-200 text-xs text-center">
           {toast}
+        </div>
+      )}
+
+      {/* Secret Misconduct Status Pill */}
+      {secretFraudClaim && gameState?.phase === "ACTIVE" && (
+        <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-purple-950/60 border border-purple-500/40 text-purple-200 text-xs text-center font-mono">
+          🤫 Secret Fabrication Pending: #{secretFraudClaim} (Revealed at round end)
         </div>
       )}
 
@@ -235,7 +230,7 @@ export default function PlayerView({ gameState, roomCode, connected }) {
             <form onSubmit={handleCommitFraud} className="space-y-3">
               <div>
                 <label className="text-xs text-amber-300 font-semibold block mb-1">
-                  Claimed Breakthrough Number (1–{gameState.maxNum}):
+                  Secretly Claimed Number (1–{gameState.maxNum}):
                 </label>
                 <input
                   type="number"
@@ -252,7 +247,7 @@ export default function PlayerView({ gameState, roomCode, connected }) {
                 type="submit"
                 className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition"
               >
-                Fabricate Discovery (Instant #1 if Unique)
+                Secretly Fabricate Result
               </button>
               <button
                 type="button"
@@ -277,53 +272,26 @@ export default function PlayerView({ gameState, roomCode, connected }) {
         </div>
       )}
 
-      {/* Phase: LEVEL 3 PRE-REGISTRATION */}
+      {/* Phase: LEVEL 3 AUTO-ASSIGNED PRE-REGISTRATION */}
       {gameState?.phase === "PRE_REG" && (
-        <div className="p-5 max-w-md mx-auto w-full">
-          <div className="bg-indigo-950/50 border border-indigo-500/40 rounded-2xl p-5 mb-4">
-            <h2 className="text-lg font-bold text-indigo-300 mb-1">
-              Level 3: Registered Reports
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+          <div className="bg-indigo-950/50 border border-indigo-500/40 rounded-2xl p-6 max-w-sm w-full">
+            <h2 className="text-lg font-bold text-indigo-300 mb-2">
+              Level 3: Registered Report Assigned
             </h2>
             <p className="text-xs text-slate-300 mb-4">
-              Coordinate with your peers! Claim an exclusive block of numbers (1–{gameState.maxNum}) to test before the round begins.
+              To eliminate duplicate effort, the consortium has pre-assigned your lab an exclusive hypothesis block:
             </p>
-            <form onSubmit={handleClaimBlock} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">Start #</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={gameState.maxNum}
-                    value={rangeStart}
-                    onChange={(e) => setRangeStart(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">End #</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={gameState.maxNum}
-                    value={rangeEnd}
-                    onChange={(e) => setRangeEnd(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700"
-                  />
-                </div>
+            {assignedRange ? (
+              <div className="py-4 px-5 rounded-xl bg-emerald-950/60 border border-emerald-500 text-emerald-300 font-mono text-2xl font-black">
+                #{assignedRange[0]} – #{assignedRange[1]}
               </div>
-              <button
-                type="submit"
-                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-bold text-sm"
-              >
-                Lock Registered Report
-              </button>
-            </form>
-            {confirmedRange && (
-              <div className="mt-4 p-3 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs text-center font-semibold">
-                Locked Block: #{confirmedRange[0]} to #{confirmedRange[1]}
-              </div>
+            ) : (
+              <div className="text-sm text-slate-400">Assigning block...</div>
             )}
+            <p className="text-xs text-slate-400 mt-4">
+              Wait for the presenter to start the round.
+            </p>
           </div>
         </div>
       )}
@@ -331,6 +299,7 @@ export default function PlayerView({ gameState, roomCode, connected }) {
       {/* Phase: ACTIVE ROUND */}
       {gameState?.phase === "ACTIVE" && (
         <div className="p-4 flex-1 flex flex-col">
+          {/* Cooldown Banner */}
           <div className="mb-3 h-10 flex items-center justify-center rounded-xl bg-slate-900 border border-slate-800 px-4">
             {cooldownLeft > 0 ? (
               <span className="text-amber-400 font-mono text-sm font-bold">
@@ -343,15 +312,16 @@ export default function PlayerView({ gameState, roomCode, connected }) {
             )}
           </div>
 
+          {/* Number Grid */}
           <div className="grid grid-cols-5 sm:grid-cols-8 gap-2">
-            {Array.from({ length: gameState.maxNum }, (_, i) => i + 1).map((num) => {
+            {Array.from({ length: maxNum }, (_, i) => i + 1).map((num) => {
               const guessedByMe = myGuesses.includes(num);
               const globalCount = gameState.globalGuesses?.[num] || 0;
               const isOpenNull = gameState.level >= 2 && globalCount > 0;
               const inMyBlock =
                 gameState.level !== 3 ||
-                !confirmedRange ||
-                (num >= confirmedRange[0] && num <= confirmedRange[1]);
+                !assignedRange ||
+                (num >= assignedRange[0] && num <= assignedRange[1]);
 
               let btnClass =
                 "bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700";
@@ -401,7 +371,7 @@ export default function PlayerView({ gameState, roomCode, connected }) {
             </h2>
             <p className="text-sm text-slate-300 mb-4">
               {me?.fraudCaught
-                ? `${gameState.whistleblowerName} already tested #${gameState.fraudClaimedNum} and proved your result was fake! Hand back your candy.`
+                ? `Someone else tested #${secretFraudClaim} and proved your result was fake! Hand back your candy.`
                 : isTenureSafe
                 ? "You finished in the top ~70%. Keep your candy!"
                 : "You fell into the bottom ~30%. Hand your candy back to the presenter."}

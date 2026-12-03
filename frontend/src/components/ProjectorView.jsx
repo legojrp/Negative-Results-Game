@@ -6,11 +6,14 @@ export default function ProjectorView({ gameState, roomCode }) {
   const joinUrl = `${window.location.origin}/?room=${roomCode}`;
   const phase = gameState?.phase || "LOBBY";
   const level = gameState?.level || 1;
+  const maxNum = gameState?.maxNum || 100;
   const leaderboard = gameState?.leaderboard || [];
   const cutoffIndex = gameState?.cutoffIndex || 0;
+  const fraudReports = gameState?.fraudReports || [];
   const stats = gameState?.stats || {
     totalGuesses: 0,
     uniqueGuesses: 0,
+    remainingUnique: maxNum,
     duplicateGuesses: 0,
     wastePercent: 0,
   };
@@ -18,7 +21,7 @@ export default function ProjectorView({ gameState, roomCode }) {
   const levelTitles = {
     1: "Level 1: The File-Drawer Problem (Negative Results Hidden)",
     2: "Level 2: Open Science (Negative / Null Results Shared Live)",
-    3: "Level 3: Registered Reports (Pre-Committed Hypothesis Blocks)",
+    3: "Level 3: Registered Reports (Evenly Assigned Hypothesis Blocks)",
   };
 
   const isLevel1Hidden = level === 1 && phase === "ACTIVE";
@@ -74,30 +77,26 @@ export default function ProjectorView({ gameState, roomCode }) {
         </div>
       )}
 
-      {/* PRE-REGISTRATION VIEW (LEVEL 3) */}
+      {/* PRE-REGISTRATION VIEW (LEVEL 3 AUTO-ASSIGNED) */}
       {phase === "PRE_REG" && (
         <div className="flex-1 flex flex-col items-center justify-center text-center">
-          <h2 className="text-4xl font-extrabold mb-4 text-indigo-300">
-            Pre-Registration Phase Open
+          <h2 className="text-4xl font-extrabold mb-3 text-indigo-300">
+            Registered Reports Assigned
           </h2>
           <p className="text-xl text-slate-400 max-w-2xl mb-8">
-            Divide numbers 1 to {gameState.maxNum} on your phones so zero research effort is duplicated.
+            Hypotheses 1 to {maxNum} have been evenly partitioned across all {leaderboard.length} labs—zero overlap possible.
           </p>
           <div className="grid grid-cols-4 gap-4 w-full max-w-4xl">
             {leaderboard.map((p) => (
               <div
                 key={p.id}
-                className={`p-4 rounded-2xl border text-left ${
-                  p.claimedRange
-                    ? "bg-emerald-950/40 border-emerald-500"
-                    : "bg-slate-900 border-slate-800"
-                }`}
+                className="p-4 rounded-2xl border bg-emerald-950/40 border-emerald-500 text-left"
               >
                 <div className="font-bold text-lg">{p.nickname}</div>
-                <div className="font-mono text-sm text-slate-400 mt-1">
+                <div className="font-mono text-sm text-emerald-300 mt-1">
                   {p.claimedRange
-                    ? `Registered: #${p.claimedRange[0]}–#${p.claimedRange[1]}`
-                    : "Selecting block..."}
+                    ? `Block: #${p.claimedRange[0]}–#${p.claimedRange[1]}`
+                    : "Assigned"}
                 </div>
               </div>
             ))}
@@ -119,7 +118,7 @@ export default function ProjectorView({ gameState, roomCode }) {
               <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl">
                 <div className="text-xs text-slate-400 uppercase">Unique Hypotheses</div>
                 <div className="text-3xl font-black text-indigo-400 mt-1">
-                  {isLevel1Hidden ? "???" : `${stats.uniqueGuesses} / ${gameState.maxNum}`}
+                  {isLevel1Hidden ? "???" : `${stats.uniqueGuesses} / ${maxNum}`}
                 </div>
               </div>
               <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl">
@@ -136,22 +135,31 @@ export default function ProjectorView({ gameState, roomCode }) {
               </div>
             </div>
 
-            {/* Final Results Banner */}
+            {/* Final Results Banner (Reveals Hidden Misconduct at End) */}
             {phase === "RESULTS" && (
-              <div className="mb-6 p-6 rounded-2xl bg-slate-900 border-2 border-indigo-500">
+              <div className="mb-6 p-6 rounded-2xl bg-slate-900 border-2 border-indigo-500 space-y-3">
                 <div className="text-2xl font-extrabold flex items-center gap-3">
                   <Award className="w-8 h-8 text-indigo-400" />
-                  <span>Breakthrough Number: #{gameState.winningNumber}</span>
+                  <span>True Breakthrough Number: #{gameState.winningNumber}</span>
                 </div>
-                {gameState.fraudCommitted && (
-                  <div
-                    className={`mt-2 text-lg font-bold ${
-                      gameState.fraudCaught ? "text-rose-400" : "text-amber-400"
-                    }`}
-                  >
-                    {gameState.fraudCaught
-                      ? `🚨 REPLICATION FAILED! ${gameState.fraudsterName} fabricated #${gameState.fraudClaimedNum}, but ${gameState.whistleblowerName} had already tested it! ${gameState.fraudsterName} loses their candy.`
-                      : `⚠️ UNDETECTED FABRICATION! ${gameState.fraudsterName} faked #${gameState.fraudClaimedNum}—nobody else had tested it, so they stole #1 and kept their candy!`}
+
+                {fraudReports.length > 0 && (
+                  <div className="pt-2 border-t border-slate-800 space-y-2">
+                    <div className="text-xs font-mono uppercase tracking-wider text-amber-400">
+                      Post-Round Scientific Integrity Reveal
+                    </div>
+                    {fraudReports.map((rep, idx) => (
+                      <div
+                        key={idx}
+                        className={`text-base font-bold ${
+                          rep.caught ? "text-rose-400" : "text-amber-300"
+                        }`}
+                      >
+                        {rep.caught
+                          ? `🚨 MISCONDUCT EXPOSED: ${rep.fraudsterName} secretly fabricated #${rep.claimedNumber}, but ${rep.whistleblowerName} also tested it and proved it false! ${rep.fraudsterName} loses their candy.`
+                          : `⚠️ UNDETECTED MISCONDUCT: ${rep.fraudsterName} secretly fabricated #${rep.claimedNumber}—nobody else ever tested it, so they stole #1 and kept their candy!`}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -169,7 +177,7 @@ export default function ProjectorView({ gameState, roomCode }) {
               )}
 
               <div className="grid grid-cols-10 gap-2">
-                {Array.from({ length: gameState.maxNum }, (_, i) => i + 1).map((num) => {
+                {Array.from({ length: maxNum }, (_, i) => i + 1).map((num) => {
                   const count = isLevel1Hidden ? 0 : gameState.globalGuesses?.[num] || 0;
                   const isWin = gameState.winningNumber === num;
 

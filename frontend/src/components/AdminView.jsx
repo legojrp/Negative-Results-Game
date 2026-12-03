@@ -1,27 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { socket } from "../socket";
 import { Play, ShieldAlert, RotateCcw, FastForward, AlertOctagon } from "lucide-react";
 
 export default function AdminView({ gameState, roomCode }) {
   const [pin, setPin] = useState(localStorage.getItem("rp_admin_pin") || "");
   const [cooldown, setCooldown] = useState(3);
-  const [fraudAlert, setFraudAlert] = useState(null);
-
-  useEffect(() => {
-    const onFraudAlert = (data) => {
-      setFraudAlert(data);
-    };
-    socket.on("fraud_alert", onFraudAlert);
-    return () => {
-      socket.off("fraud_alert", onFraudAlert);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (gameState?.phase === "ACTIVE" || gameState?.phase === "LOBBY") {
-      setFraudAlert(null);
-    }
-  }, [gameState?.phase]);
 
   const sendCommand = (action, extra = {}) => {
     localStorage.setItem("rp_admin_pin", pin);
@@ -32,6 +15,11 @@ export default function AdminView({ gameState, roomCode }) {
       ...extra,
     });
   };
+
+  const fraudReports = gameState?.phase === "RESULTS" ? gameState?.fraudReports || [] : [];
+  const maxNum = gameState?.maxNum || 100;
+  const remainingUnique = gameState?.stats?.remainingUnique ?? maxNum;
+  const remainingPct = Math.round((remainingUnique / maxNum) * 100);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-6 max-w-2xl mx-auto">
@@ -53,28 +41,53 @@ export default function AdminView({ gameState, roomCode }) {
         </a>
       </div>
 
-      {/* Private Presenter Fraud Notification */}
-      {fraudAlert && (
-        <div
-          className={`mb-6 p-4 rounded-2xl border-2 flex items-start gap-3 ${
-            fraudAlert.caught
-              ? "bg-rose-950/70 border-rose-500 text-rose-100"
-              : "bg-amber-950/70 border-amber-500 text-amber-100"
-          }`}
-        >
-          <AlertOctagon className="w-6 h-6 shrink-0 mt-0.5 text-amber-400" />
-          <div>
-            <div className="font-extrabold text-base">
-              {fraudAlert.caught
-                ? `FABRICATION CAUGHT: ${fraudAlert.fraudster}`
-                : `UNDETECTED FABRICATION: ${fraudAlert.fraudster}`}
-            </div>
-            <p className="text-sm mt-1">
-              {fraudAlert.caught
-                ? `${fraudAlert.fraudster} tried to claim #${fraudAlert.claimedNumber}, which ${fraudAlert.whistleblower} had already tested! They were exposed and lost their candy.`
-                : `${fraudAlert.fraudster} fabricated #${fraudAlert.claimedNumber} to win! Nobody else had tested it, so they got away with it.`}
-            </p>
+      {/* Admin-Only Progress Bar for Unique Hypotheses Remaining */}
+      {gameState?.phase === "ACTIVE" && (
+        <div className="mb-6 bg-slate-900 border border-slate-800 p-4 rounded-2xl">
+          <div className="flex justify-between items-center text-xs font-mono mb-2">
+            <span className="text-slate-300 font-bold uppercase tracking-wider">
+              Unique Hypotheses Remaining (Auto-Win at 0)
+            </span>
+            <span className="text-indigo-400 font-extrabold text-sm">
+              {remainingUnique} / {maxNum} ({remainingPct}%)
+            </span>
           </div>
+          <div className="w-full h-3 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+            <div
+              className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all duration-300"
+              style={{ width: `${remainingPct}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* End-of-Round Presenter Fraud Reveal */}
+      {fraudReports.length > 0 && (
+        <div className="mb-6 space-y-3">
+          {fraudReports.map((rep, idx) => (
+            <div
+              key={idx}
+              className={`p-4 rounded-2xl border-2 flex items-start gap-3 ${
+                rep.caught
+                  ? "bg-rose-950/70 border-rose-500 text-rose-100"
+                  : "bg-amber-950/70 border-amber-500 text-amber-100"
+              }`}
+            >
+              <AlertOctagon className="w-6 h-6 shrink-0 mt-0.5 text-amber-400" />
+              <div>
+                <div className="font-extrabold text-base">
+                  {rep.caught
+                    ? `FABRICATION CAUGHT: ${rep.fraudsterName}`
+                    : `UNDETECTED FABRICATION: ${rep.fraudsterName}`}
+                </div>
+                <p className="text-sm mt-1">
+                  {rep.caught
+                    ? `${rep.fraudsterName} secretly fabricated #${rep.claimedNumber}, which ${rep.whistleblowerName} also tested! They were exposed and lost their candy.`
+                    : `${rep.fraudsterName} secretly fabricated #${rep.claimedNumber}—nobody else tested it, so they stole #1!`}
+                </p>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
@@ -127,7 +140,7 @@ export default function AdminView({ gameState, roomCode }) {
             onClick={() => sendCommand("OPEN_LEVEL_3_PREREG")}
             className="py-3 px-4 rounded-xl bg-purple-600 hover:bg-purple-500 font-bold text-sm"
           >
-            Step 3A: Level 3 Pre-Reg
+            Step 3A: Assign Level 3 Blocks
           </button>
           <button
             onClick={() => sendCommand("START_LEVEL_3")}
@@ -148,7 +161,7 @@ export default function AdminView({ gameState, roomCode }) {
           onClick={() => sendCommand("TRIGGER_MISCONDUCT_NOW")}
           className="w-full py-3.5 px-4 rounded-xl bg-rose-950/70 border border-rose-500/60 hover:bg-rose-900/70 text-rose-200 font-bold text-left flex items-center justify-between"
         >
-          <span>1. Send Fabricate Prompt to Bottom ~30%</span>
+          <span>1. Send Secret Fabricate Prompt to Bottom ~30%</span>
           <ShieldAlert className="w-5 h-5 text-rose-400" />
         </button>
 

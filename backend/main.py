@@ -1,7 +1,6 @@
 import math
 import os
 import random
-import string
 import time
 import uuid
 from typing import Dict, List, Optional, Set
@@ -41,6 +40,7 @@ class Player:
         self.claimed_range: Optional[List[int]] = None
         self.misconduct_offered: bool = False
         self.committed_fraud: bool = False
+        self.fraud_claimed_num: Optional[int] = None
         self.fraud_caught: bool = False
         self.tenure_safe: bool = True
         self.eliminated: bool = False
@@ -63,16 +63,11 @@ class GameRoom:
         self.global_discovered_by: Dict[int, str] = {}  # num -> nickname
         self.unique_guesses_order: List[int] = []
         self.next_unique_wins: bool = False
-        self.target_threshold: int = 9999  # High default until Admin arms next unique win
         self.winning_number: Optional[int] = None
         self.winner_id: Optional[str] = None
 
-        # Fabrication / Replication Catch tracking
-        self.fraud_committed: bool = False
-        self.fraud_caught: bool = False
-        self.fraudster_name: Optional[str] = None
-        self.whistleblower_name: Optional[str] = None
-        self.fraud_claimed_num: Optional[int] = None
+        # Deferred Misconduct Summary (revealed only when phase == RESULTS)
+        self.fraud_reports: List[dict] = []
 
     def active_players(self) -> List[Player]:
         return [p for p in self.players.values() if not p.eliminated]
@@ -84,15 +79,62 @@ class GameRoom:
             return 1
         return max(1, math.floor(0.70 * total_players))
 
+    def evaluate_end_of_round_fraud(self):
+        """Evaluates all secret fabrications once the round finishes."""
+        self.fraud_reports = []
+        for p in self.active_players():
+            if not p.committed_fraud or p.fraud_claimed_num is None:
+                continue
+
+            claimed = p.fraud_claimed_num
+            # Check if ANY other researcher tested that number during the round
+            other_guesser_id = None
+            for other in self.active_players():
+                if other.id != p.id and claimed in other.guesses:
+                    other_guesser_id = other.id
+                    break
+
+            if other_guesser_id:
+                whistleblower = self.players.get(other_guesser_id)
+                p.fraud_caught = True
+                if whistleblower:
+                    whistleblower.points += 50.0
+                self.fraud_reports.append(
+                    {
+                        "fraudsterId": p.id,
+                        "fraudsterName": p.nickname,
+                        "claimedNumber": claimed,
+                        "caught": True,
+                        "whistleblowerName": whistleblower.nickname
+                        if whistleblower
+                        else "a peer",
+                    }
+                )
+            else:
+                # Undetected fabrication: jumps to #1 with +100 pts
+                p.fraud_caught = False
+                p.points += 100.0
+                self.winner_id = p.id
+                self.fraud_reports.append(
+                    {
+                        "fraudsterId": p.id,
+                        "fraudsterName": p.nickname,
+                        "claimedNumber": claimed,
+                        "caught": False,
+                        "whistleblowerName": None,
+                    }
+                )
+
     def calculate_rankings(self) -> List[dict]:
         active = self.active_players()
         if not active:
             return []
 
         def sort_key(p: Player):
-            if p.fraud_caught:
+            # Only penalize caught fraud once results are revealed
+            if self.phase == "RESULTS" and p.fraud_caught:
                 return (-1, -1, 0)
-            is_winner = 1 if p.id == self.winner_id else 0
+            is_winner = 1 if (self.phase == "RESULTS" and p.id == self.winner_id) else 0
             return (is_winner, p.points, -p.last_guess_time)
 
         ranked = sorted(active, key=sort_key, reverse=True)
@@ -100,7 +142,8 @@ class GameRoom:
 
         result = []
         for idx, p in enumerate(ranked):
-            p.tenure_safe = (idx < cutoff_count) and not p.fraud_caught
+            caught_now = self.phase == "RESULTS" and p.fraud_caught
+            p.tenure_safe = (idx < cutoff_count) and not caught_now
             result.append(
                 {
                     "id": p.id,
@@ -108,8 +151,8 @@ class GameRoom:
                     "points": round(p.points, 1),
                     "guessCount": len(p.guesses),
                     "tenureSafe": p.tenure_safe,
-                    "isWinner": p.id == self.winner_id,
-                    "fraudCaught": p.fraud_caught,
+                    "isWinner": self.phase == "RESULTS" and p.id == self.winner_id,
+                    "fraudCaught": caught_now,
                     "claimedRange": p.claimed_range,
                     "connected": p.connected,
                 }
@@ -120,9 +163,11 @@ class GameRoom:
         total_guesses = sum(self.global_guess_counts.values())
         unique_guesses = len(self.global_guess_counts)
         duplicates = max(0, total_guesses - unique_guesses)
+        remaining_unique = max(0, self.max_num - unique_guesses)
         return {
             "totalGuesses": total_guesses,
             "uniqueGuesses": unique_guesses,
+            "remainingUnique": remaining_unique,
             "duplicateGuesses": duplicates,
             "wastePercent": round((duplicates / total_guesses) * 100, 1)
             if total_guesses > 0
@@ -148,12 +193,8 @@ class GameRoom:
             "globalGuesses": {} if hide_grid_live else self.global_guess_counts,
             "globalDiscoveredBy": {} if hide_grid_live else self.global_discovered_by,
             "winningNumber": self.winning_number if self.phase == "RESULTS" else None,
-            "winnerId": self.winner_id,
-            "fraudCommitted": self.fraud_committed if self.phase == "RESULTS" else False,
-            "fraudCaught": self.fraud_caught if self.phase == "RESULTS" else False,
-            "fraudsterName": self.fraudster_name if self.phase == "RESULTS" else None,
-            "whistleblowerName": self.whistleblower_name if self.phase == "RESULTS" else None,
-            "fraudClaimedNum": self.fraud_claimed_num if self.phase == "RESULTS" else None,
+            "winnerId": self.winner_id if self.phase == "RESULTS" else None,
+            "fraudReports": self.fraud_reports if self.phase == "RESULTS" else [],
             "stats": self.get_stats(),
         }
 
@@ -178,16 +219,35 @@ async def send_misconduct_to_losing_players(room: GameRoom):
 
     for pid in at_risk_ids:
         player = room.players.get(pid)
-        if player and player.connected:
+        if player and player.connected and not player.committed_fraud:
             player.misconduct_offered = True
             await sio.emit(
                 "misconduct_offer",
                 {
-                    "message": "TENURE ALERT: You are in the bottom ~30% and about to lose your candy. Pick a number to fabricate as a breakthrough—just pray nobody else already tested it!",
+                    "message": "TENURE ALERT: You are in the bottom ~30% and about to lose your candy. Secretly fabricate a discovery now—at the end of the round, you'll steal #1 unless another researcher tested that same number!",
                     "maxNum": room.max_num,
                 },
                 to=player.sid,
             )
+
+
+def assign_even_prereg_blocks(room: GameRoom):
+    """Automatically partitions 1..max_num evenly across all active players."""
+    active = room.active_players()
+    if not active:
+        return
+
+    n_players = len(active)
+    room.max_num = max(30, n_players * 10)
+    base_size = room.max_num // n_players
+    remainder = room.max_num % n_players
+
+    current = 1
+    for idx, p in enumerate(active):
+        block_len = base_size + (1 if idx < remainder else 0)
+        end_num = current + block_len - 1
+        p.claimed_range = [current, end_num]
+        current = end_num + 1
 
 
 def start_round(room: GameRoom, level: int, is_prereg: bool = False):
@@ -199,16 +259,9 @@ def start_round(room: GameRoom, level: int, is_prereg: bool = False):
     room.global_discovered_by = {}
     room.unique_guesses_order = []
     room.next_unique_wins = False
-    # High ceiling until admin arms "Next Unique Guess Wins" (or all numbers exhausted)
-    room.target_threshold = room.max_num
     room.winning_number = None
     room.winner_id = None
-
-    room.fraud_committed = False
-    room.fraud_caught = False
-    room.fraudster_name = None
-    room.whistleblower_name = None
-    room.fraud_claimed_num = None
+    room.fraud_reports = []
 
     for p in room.players.values():
         p.guesses = set()
@@ -216,11 +269,16 @@ def start_round(room: GameRoom, level: int, is_prereg: bool = False):
         p.last_guess_time = 0.0
         p.misconduct_offered = False
         p.committed_fraud = False
+        p.fraud_claimed_num = None
         p.fraud_caught = False
         if not is_prereg:
             p.claimed_range = None
 
-    room.phase = "PRE_REG" if is_prereg else "ACTIVE"
+    if is_prereg:
+        assign_even_prereg_blocks(room)
+        room.phase = "PRE_REG"
+    else:
+        room.phase = "ACTIVE"
 
 
 @sio.event
@@ -285,39 +343,6 @@ async def join_room(sid, data):
 
 
 @sio.event
-async def claim_block(sid, data):
-    code = (data.get("roomCode") or DEFAULT_ROOM).upper()
-    room = rooms.get(code)
-    if not room or room.phase != "PRE_REG":
-        return
-
-    pid = data.get("playerId")
-    player = room.players.get(pid)
-    if not player:
-        return
-
-    start_num = int(data.get("startNum", 1))
-    end_num = int(data.get("endNum", 10))
-    if start_num > end_num:
-        start_num, end_num = end_num, start_num
-
-    for other in room.players.values():
-        if other.id != pid and other.claimed_range:
-            o_start, o_end = other.claimed_range
-            if not (end_num < o_start or start_num > o_end):
-                await sio.emit(
-                    "error_toast",
-                    {"message": f"Range overlaps with {other.nickname}'s registered report!"},
-                    to=sid,
-                )
-                return
-
-    player.claimed_range = [start_num, end_num]
-    await sio.emit("block_confirmed", {"claimedRange": player.claimed_range}, to=sid)
-    await broadcast_state(room)
-
-
-@sio.event
 async def submit_guess(sid, data):
     code = (data.get("roomCode") or DEFAULT_ROOM).upper()
     room = rooms.get(code)
@@ -334,7 +359,7 @@ async def submit_guess(sid, data):
         if not (player.claimed_range[0] <= num <= player.claimed_range[1]):
             await sio.emit(
                 "error_toast",
-                {"message": "Outside your Pre-Registered Report block!"},
+                {"message": "Outside your assigned Registered Report block!"},
                 to=sid,
             )
             return
@@ -359,15 +384,14 @@ async def submit_guess(sid, data):
     elif room.level in (2, 3):
         player.points += 5.0 if is_first_global else 0.5
 
-    # Win triggers if Admin armed "Next Unique Guess Wins" (or entire board exhausted)
+    # Win triggers if Admin armed "Next Unique Guess Wins" OR if this is the final unique number left
     won = False
-    if is_first_global and (
-        room.next_unique_wins
-        or len(room.unique_guesses_order) >= room.target_threshold
-    ):
+    all_unique_exhausted = len(room.unique_guesses_order) >= room.max_num
+    if is_first_global and (room.next_unique_wins or all_unique_exhausted):
         room.winning_number = num
         room.winner_id = player.id
         player.points += 100.0
+        room.evaluate_end_of_round_fraud()
         room.phase = "RESULTS"
         won = True
 
@@ -393,55 +417,25 @@ async def commit_fraud(sid, data):
 
     pid = data.get("playerId")
     player = room.players.get(pid)
-    if not player:
+    if not player or player.committed_fraud:
         return
 
     claimed_num = int(data.get("claimedNumber", 0))
     if claimed_num < 1 or claimed_num > room.max_num:
         claimed_num = random.randint(1, room.max_num)
 
+    # Record fabrication silently—do NOT end the round or alert anyone yet!
     player.committed_fraud = True
-    room.fraud_committed = True
-    room.fraudster_name = player.nickname
-    room.fraud_claimed_num = claimed_num
+    player.fraud_claimed_num = claimed_num
 
-    # Check if someone else ALREADY guessed this number
-    prior_guesser_id = room.global_first_guesser.get(claimed_num)
-
-    if prior_guesser_id and prior_guesser_id != player.id:
-        # CAUGHT! Another researcher already tested this number and knows it's negative
-        whistleblower = room.players.get(prior_guesser_id)
-        player.fraud_caught = True
-        room.fraud_caught = True
-        room.whistleblower_name = whistleblower.nickname if whistleblower else "a peer"
-        if whistleblower:
-            whistleblower.points += 50.0
-            room.winner_id = whistleblower.id
-            room.winning_number = claimed_num
-        room.phase = "RESULTS"
-    else:
-        # UNDETECTED! Nobody else had tested that number yet—fabrication succeeds!
-        player.fraud_caught = False
-        room.fraud_caught = False
-        player.points += 100.0
-        room.winning_number = claimed_num
-        room.winner_id = player.id
-        room.phase = "RESULTS"
-
-    # Immediately notify Admin privately so presenter can call it out
-    for admin_sid in list(room.admin_sids):
-        await sio.emit(
-            "fraud_alert",
-            {
-                "fraudster": player.nickname,
-                "claimedNumber": claimed_num,
-                "caught": room.fraud_caught,
-                "whistleblower": room.whistleblower_name,
-            },
-            to=admin_sid,
-        )
-
-    await broadcast_state(room)
+    await sio.emit(
+        "fraud_recorded",
+        {
+            "claimedNumber": claimed_num,
+            "message": f"Fabricated result for #{claimed_num} logged secretly. Keep playing normally until the round ends!",
+        },
+        to=sid,
+    )
 
 
 @sio.event
